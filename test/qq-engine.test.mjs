@@ -151,3 +151,18 @@ test('automatic folding keeps recent rounds and independent replies; event IDs s
   engine.reset(original.id);
   assert.equal(engine.snapshot().conversations.length, 1);
 });
+
+test('tool-turn context budget includes systemPrompt so oversized follow-ups are rejected', async t => {
+  const engine = createQqEngine({ dataDir: await temp(t) });
+  // contextLimit=4096, maxOutputTokens=1024, headroom=384 => inputLimit=2688.
+  // A 2200-char CJK systemPrompt (~2200 tokens) leaves < 500 tokens for dialogue + tool result.
+  const settings = updateQqSettings(base(), {
+    contextLimit: 4096, maxOutputTokens: 1024, compact: false,
+    toolUsers: [user1], extraTools: ['text_count'], systemPrompt: '规'.repeat(2200),
+  });
+  const route = fixture((_req, index) => index === 0 ? [call('text_count', { text: '测试'.repeat(300) })] : assistantText('不应该到达'));
+  const { calls, send } = capture();
+  await engine.accept(makeEvent(30, user1, [text('帮我数一下')]), send, settings, route.resolve);
+  assert.equal(route.requests.length, 1);
+  assert.match(calls[0].params.message[0].data.text, /超过 QQ 上下文上限/u);
+});

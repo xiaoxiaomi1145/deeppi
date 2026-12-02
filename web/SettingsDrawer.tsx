@@ -51,7 +51,7 @@ const bounds = {
   bashTimeoutMs: [100, 900_000], maxToolOutput: [256, 100_000], maxSubagents: [0, 8],
 } as const;
 type LimitName = keyof typeof bounds;
-export type SettingsScope = 'global' | 'session' | 'draft';
+type SettingsScope = 'global' | 'session' | 'draft';
 
 function Field({ label, children, note, wide = false }: { label: string; children: ReactNode; note?: string; wide?: boolean }) {
   return <label className={wide ? `${styles.field} ${styles.fieldWide}` : styles.field}>

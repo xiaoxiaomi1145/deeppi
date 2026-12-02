@@ -6,27 +6,11 @@
 
 这个项目以后的大部分维护都会交给deepseek和gemini[gpt一点都不好用😡]大人(AI太好用了你们知道吗)
 
-Deeppi 是 [Pi](https://github.com/earendil-works/pi) 的本机 Web 前端，界面基于 [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo)。可以独立管理 Pi 工作区和会话，也可以附到当前 Pi 终端。插件的可选增强压缩、Bash 工具库以及 QQ 桥接默认关闭。
+Deeppi 是 [Pi](https://github.com/earendil-works/pi) 的本机全局 Web 插件，界面基于 [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo)。作为单个 Pi 插件运行，可在浏览器中统一管理多个本地工作区与全局对话（支持新建、重命名、归档、恢复与删除）。插件的可选增强压缩、Bash 工具库以及 QQ 桥接默认关闭。
 
-## 独立 Pi Web（不用先开 TUI）
+## 安装和启动全局 Web
 
-需要 Node.js 22.19.0 或更新版本、pnpm 10.26 或更新版本，已验证 Pi **1.6.0**。在源码目录运行：
-
-```sh
-pnpm install --frozen-lockfile
-pnpm build
-pnpm pi-web
-```
-
-1. 在**同一台机器**的浏览器打开终端打印的完整链接。页面只监听 `127.0.0.1`，默认使用空闲端口；可设置 `DEEPPI_PI_WEB_PORT=3211` 指定端口。终端 `Ctrl+C` 结束服务。
-2. 在侧栏添加本机可访问的目录，选择工作区后点「新建会话」。已有 Pi 会话可以先预览，点「打开会话」才切换；预览不会影响正在运行的会话。
-3. 后端运行真实的 `pi --mode rpc`，只在打开会话时启动。保留 Pi 原生模型、登录和会话目录，使用原生消息流、队列/引导、停止与压缩。同一 Web 服务一次只运行一个会话；生成或队列结束后再切换。不要用独立 Web 与 TUI 同时写同一份 Pi 会话。
-
-程序按 `DEEPPI_PI_CLI`（可执行路径或 Node 入口）、项目中已安装的 Pi、`PATH` 中的 `pi` 搜索，不会自动下载 Pi。复用当前用户的 `HOME`、`PI_CODING_AGENT_DIR`、Pi 模型配置与登录；工作区收藏和未发送消息的空会话元数据保存在 Pi 数据目录下的 `deeppi-rpc-web/`，不迁移原生会话。安装打包产物后，可直接运行其 `deeppi-web` 命令，使用方式相同。独立入口不启动 Deeppi 的 QQ 桥接，也不控制已经运行的 Pi TUI。
-
-## 安装和打开 TUI 插件
-
-在 Deeppi 源码目录运行：
+需要 Node.js 22.19.0 或更新版本、pnpm 10.26 或更新版本，已验证 Pi **1.6.0**。在 Deeppi 源码目录运行：
 
 ```sh
 pnpm install --frozen-lockfile
@@ -34,18 +18,47 @@ pnpm build
 pi install "$PWD"
 ```
 
-本地安装引用源码目录，不会复制它。只试用一次可运行 `pi -e "$PWD/extensions/deeppi.ts"`，不修改 Pi 的包列表。也可用 `./node_modules/.bin/pi` 启动开发依赖中的 Pi，不必全局安装。在 Pi TUI 输入 `/deeppi`，然后在**同一台机器**的浏览器打开终端打印的完整链接。`/deeppi close` 关闭 Web；它不会关闭已经单独启用的 QQ 监听。退出 Pi 会关闭两者。`DEEPPI_PI_PORT` 可指定 Web 端口，默认由系统分配。
+本地安装引用源码目录，不会复制它。只试用一次可运行 `pi -e "$PWD/extensions/deeppi.ts"`，不修改 Pi 的包列表。也可用 `./node_modules/.bin/pi` 启动开发依赖中的 Pi，不必全局安装。
+
+在 Pi 中启动全局 Web 端：
+
+- **Pi 终端内**：输入 `/pi web`（或简写 `/web`、兼容 `/deeppi`），自动把当前工作目录加入工作区列表，并打印仅监听 `127.0.0.1` 的带短期凭据访问链接；在**同一台机器**的浏览器打开完整链接即可。
+- **关闭 Web 服务**：输入 `/pi web close`（或 `/web close`、`/deeppi close`）；它不会关闭已经单独启用的 QQ 监听。退出 Pi 会关闭两者。
+- **启动参数**：支持 `pi --web` 在启动时自动开启全局 Web、把当前工作目录加入工作区并绑定会话控制。
+- **自定义端口**：`DEEPPI_PI_PORT` 可指定 Web 端口，默认由系统分配。
+
+## 全局工作区、对话管理与归档
+
+- **工作区管理**：侧栏与「全局管理」抽屉（快捷键指令 `/manager`）支持浏览本地目录添加工作区、重命名工作区、在任意工作区下直接发起新对话，以及删除工作区。
+- **删除与自动归档 / 恢复**：删除工作区不会触碰磁盘文件，该工作区下的已保存对话会自动归档到「未分组」；当同一目录被重新添加回工作区（或再次在该目录运行 `/pi web`）时，此前因删除工作区而自动归档的对话会自动归回该工作区并取消归档（手动归档的对话仍保持归档状态）。
+- **空会话不保存**：在任意工作区新建对话或执行 `/new` 时不会在磁盘创建空会话，也不会出现在已保存列表中；只有在发送首条消息触发对话后，才会在目标工作区创建并保存真实 Pi 会话。
+- **全局对话与归档管理**：可在侧栏或「全局管理」（`/manager`、`/archive`）按「全部 / 工作区 / 未分组 / 已归档」筛选与搜索所有对话，支持只读预览、切换打开、重命名、手动归档 / 取消归档、一键恢复所属工作区以及永久删除。工作区收藏与归档元数据以私有文件保存在 Pi 数据目录下的 `deeppi/workspaces.json`。
+
+## 内置插件管理与自适应 `/指令`
+
+- **内置插件管理**：点击顶栏插件图标或输入 `/plugins` 打开插件管理抽屉，基于 Pi 原生包与设置管理器（兼容 `pi config`）：
+  - 支持安装 `npm:`、`git:` 或本地目录插件包（内置本地目录浏览），以及添加本地扩展文件路径，支持「全局」或已信任项目的「当前项目」作用域，安装前需显式确认信任来源。
+  - 支持搜索扩展模块、按 Pi 原生 `+/-` 规则单独启用/停用扩展、更新远程插件包、卸载插件包或移除本地扩展路径（自动保护正在提供 Web 服务的 Deeppi 自身不被误停用或卸载）。
+  - 支持在网页端一键热重载插件与指令，重载后自动恢复网页控制权限，无需返回终端重新运行 `/pi web`。
+- **自适应第三方 `/指令`**：其他 Pi 插件通过 `pi.registerCommand` 注册的所有指令会自动同步到网页端输入框 `/` 补全、`/help` 与插件管理抽屉（附带插件来源标签，并优先于仅终端指令排序）。点击或直接输入即可在网页原生执行（无需先选模型，也不会误建空会话）；若第三方指令在 Pi 终端触发了交互弹窗，网页顶部会实时提示。
 
 ## Pi 原生聊天与设置
 
-- 默认打开 Pi **当前会话**。侧栏显示 Pi 已知工作区及其中的会话，包括当前未写入磁盘的会话和当前配置的自定义会话目录。预览历史只读；点「切换到此会话」才同步切换 Pi。若在 TUI 中先换了会话，网页提示需要重新授权切换时，在当前 TUI 再执行 `/deeppi`。
 - 可从 Web 发送、停止、在生成期间追加引导或排到下一轮；模型和思考滑块采用 Pi 当前所选模型确实支持的档位。设置可修改标题、添加会话系统提示词、切换原生工具，并发送一次不带会话或工具的连接探测。
-- 原生 MCP 从 Pi 读取。Web 可临时注册 Streamable HTTP 或 stdio MCP，使用 Pi 的 `codemode`、`deferred`、`direct`、`hidden` 暴露方式；持久配置仍通过 Pi 原生 MCP 配置维护。HTTP 凭据可引用 `MCP_` 开头的环境变量，不回显其值。导入信任的 `SKILL.md` 后，在 TUI 执行 `/reload`；之后可通过 Web 或 TUI 调用同一 Pi Skill。
+- 原生 MCP 从 Pi 读取。Web 可临时注册 Streamable HTTP 或 stdio MCP，使用 Pi 的 `codemode`、`deferred`、`direct`、`hidden` 暴露方式；持久配置仍通过 Pi 原生 MCP 配置维护。HTTP 凭据可引用 `MCP_` 开头的环境变量，不回显其值。导入信任的 `SKILL.md` 后，在 Web 点击重载或 TUI 执行 `/reload`；之后可通过 Web 或 TUI 调用同一 Pi Skill。
 - 前端默认折叠连续工具调用和较早轮次，旧轮次可加载。历史导航支持 WebGPU，不可用时回退到 Canvas 2D；正文始终可选择和复制。
 
-## 配置模型和环境端点
+## 配置模型（直接接入 Pi 原生 `models.json`）与环境端点
 
-通常只需使用 Pi 的 `/login`、原生模型配置或其 API Key 环境变量。Deeppi 额外把成对的环境 Key 和 URL 接入 Pi：没有 URL 时使用服务商默认地址；配置有效 URL 后，在模型选择器中选对应的 `deeppi-env-*` 模型。独立的服务商 ID 不会将 Pi 已保存的登录凭据转给另一地址。无法匹配的网关模型请用 Pi 自己的模型配置。
+除了 Pi 自带的 `/login` 与环境变量之外，Deeppi 直接接入 Pi 原生 `~/.pi/agent/models.json`（以 `0o600` 私有权限保存，与 Pi 终端和网页端双向同步，即使停用 Deeppi 仍由 Pi 原生生效）：
+
+- **Pi 终端配置模型**：运行 `/pi model` 或 `/models` 打开交互式向导，添加、编辑、切换或移除自定义模型；也支持单行命令：
+  - `/pi model list` / `/models list` — 查看当前 `models.json` 配置（不回显明文密钥）
+  - `/pi model add <provider> <modelId> <baseUrl> <key|$ENV> [protocol]` — 直接写入 `models.json` 并刷新 Pi 模型目录（终端支持字面密钥或 `$ENV_VAR` 环境变量引用）
+  - `/pi model use <provider/modelId>` / `/pi model remove <provider[/modelId]>` / `/pi model reload` / `/pi model path`
+- **Web 端配置模型**：打开「Pi 会话设置 → 模型」（或输入 `/models`）即可管理同一份 `models.json`，支持同一服务商下多模型与一键从磁盘重载。
+
+Deeppi 另把成对的环境 Key 和 URL 接入 Pi：没有 URL 时使用服务商默认地址；配置有效 URL 后，在模型选择器中选对应的 `deeppi-env-*` 模型。独立的服务商 ID 不会将 Pi 已保存的登录凭据转给另一地址。无法匹配的网关模型请用上述 `/pi model` 或 Pi 原生 `models.json` 配置。
 
 | 服务商 | 环境 Key | Base URL 前缀 / 说明 |
 | --- | --- | --- |
@@ -82,8 +95,7 @@ pi install "$PWD"
 pnpm check
 pnpm build
 pnpm test
-python3 scripts/smoke-pi.py      # POSIX；实际 Pi TUI、模型与 OneBot 本机测试端
-python3 scripts/smoke-pi-web.py  # POSIX；pnpm pi-web 与实际 Pi RPC 两工作区往返
+python3 scripts/smoke-pi.py      # POSIX；实际 Pi TUI、全局工作区/归档、模型与 OneBot 本机测试端
 pnpm pack
 ```
 

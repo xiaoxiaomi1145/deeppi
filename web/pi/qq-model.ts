@@ -1,7 +1,7 @@
 import type { ModelRef } from './model';
 
-export const listFields = ['userAllow', 'userDeny', 'groupAllow', 'groupDeny', 'toolUsers'] as const;
-export const numericFields = ['port', 'contextLimit', 'compactThreshold', 'keepRecentTokens', 'maxOutputTokens', 'cooldownMs'] as const;
+const listFields = ['userAllow', 'userDeny', 'groupAllow', 'groupDeny', 'toolUsers'] as const;
+const numericFields = ['port', 'contextLimit', 'compactThreshold', 'keepRecentTokens', 'maxOutputTokens', 'cooldownMs'] as const;
 export type SecretField = 'wsToken' | 'httpSecret' | 'httpToken';
 export type ExtraTool = 'local_time' | 'text_count';
 export const listLabels = { userAllow: '用户白名单', userDeny: '用户黑名单', groupAllow: '群聊白名单', groupDeny: '群聊黑名单', toolUsers: '工具用户白名单' } as const;
@@ -23,7 +23,7 @@ export type QqPatch = Partial<Editable & { enabled: boolean; listen: boolean }> 
 export type QqSettings = Editable & {
   enabled: boolean; listen: boolean; hasWsToken: boolean; hasHttpSecret: boolean; hasHttpToken: boolean;
 };
-export type QqConversation = { id: string; label: string; updatedAt: number; compactions: number; messages: number; busy: boolean };
+type QqConversation = { id: string; label: string; updatedAt: number; compactions: number; messages: number; busy: boolean };
 export type QqView = {
   settings: QqSettings;
   status: { listening: boolean; connected: boolean; wsUrl?: string; httpUrl?: string; lastEventAt?: number; lastError?: string };

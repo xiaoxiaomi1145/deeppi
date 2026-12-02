@@ -40,7 +40,7 @@ export function projectContext(messages, compaction) {
   return [...system, memory, ...dialogue.slice(compaction.coveredMessages)];
 }
 
-export function summarizationText(messages) {
+function summarizationText(messages) {
   return messages.map(message => {
     const content = (message.content ?? []).flatMap(block => {
       if (block.type === 'text') return [block.text];

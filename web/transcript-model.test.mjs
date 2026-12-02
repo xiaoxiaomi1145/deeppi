@@ -142,3 +142,38 @@ test('history navigator draws once on changes and releases its fallback context'
   navigator.destroy();
   assert.equal(listeners.size, 0);
 });
+
+test('Canvas 2D fallback fits all bars inside backing width while pointer hit-testing uses CSS width', () => {
+  const rects = [];
+  const cleared = [];
+  const listeners = new Map();
+  let selected = null;
+  const context = {
+    clearRect(x, y, w, h) { cleared.push([x, y, w, h]); },
+    fillRect(x, y, w, h) { rects.push({ x, y, w, h }); },
+    setTransform() {},
+    fillStyle: '',
+  };
+  const canvas = {
+    width: 320,
+    height: 28,
+    clientWidth: 640,
+    clientHeight: 28,
+    getContext: () => context,
+    addEventListener(type, listener) { listeners.set(type, listener); },
+    removeEventListener(type) { listeners.delete(type); },
+  };
+  const points = Array.from({ length: 10 }, (_, index) => ({
+    id: `r${index}`, toolCount: index, hasError: false, active: index === 9,
+  }));
+  const navigator = createHistoryNavigator(canvas, {
+    points,
+    onSelect(id, index) { selected = [id, index]; },
+  });
+  assert.deepEqual(cleared, [[0, 0, 320, 28]]);
+  assert.equal(rects.length, 10);
+  assert.ok(rects.every(rect => rect.x >= 0 && rect.x + rect.w <= 320.001));
+  listeners.get('pointerdown')({ offsetX: 639 });
+  assert.deepEqual(selected, ['r9', 9]);
+  navigator.destroy();
+});

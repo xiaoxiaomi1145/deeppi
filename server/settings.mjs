@@ -8,7 +8,7 @@ export class AppError extends Error {
   }
 }
 
-export const PROVIDERS = {
+const PROVIDERS = {
   deepseek: { url: 'https://api.deepseek.com', key: 'DEEPSEEK_API_KEY' },
   'openai-compatible': { url: 'https://api.openai.com/v1', key: 'OPENAI_API_KEY' },
   anthropic: { url: 'https://api.anthropic.com', key: 'ANTHROPIC_API_KEY' },

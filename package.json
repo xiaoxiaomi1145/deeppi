@@ -1,6 +1,6 @@
 {
   "name": "deeppi",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "A local Web companion for Pi's native coding-agent sessions",
   "keywords": [
     "pi-package",
@@ -27,11 +27,7 @@
   "engines": {
     "node": ">=22.19.0"
   },
-  "bin": {
-    "deeppi-web": "server/pi-web/index.mjs"
-  },
   "scripts": {
-    "pi-web": "node server/pi-web/index.mjs",
     "build": "node scripts/build.mjs",
     "start": "node server/index.mjs",
     "demo": "node server/index.mjs --demo",

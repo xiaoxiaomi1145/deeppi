@@ -60,13 +60,13 @@ for (const [source, target] of surfaces) {
   await Promise.all([
     copyFile(`${source}/index.html`, `${target}/index.html`),
     copyFile('LICENSE', `${target}/LICENSE`),
-    ...(target === 'dist/pi' ? [copyFile('web/pi-web/index.html', `${target}/pi-web.html`)] : []),
   ]);
   const notice = `${projectNotices.trimEnd()}\n\nBundled browser dependencies\n============================\n\n${bundled}\n`;
   if (target === 'dist') {
     sharedNotice = notice;
     await writeFile(`${target}/THIRD_PARTY_NOTICES`, notice);
   } else {
+    try { await unlink(`${target}/pi-web.html`); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     // The Pi surface is nested below dist/. The HTTP static handler serves the
     // single root notice from there, so the generated package does not carry
     // an identical 85 KiB second copy.

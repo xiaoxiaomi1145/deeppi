@@ -1,7 +1,7 @@
 const isRecord = value => value && typeof value === 'object' && !Array.isArray(value);
 const cap = (text, n = 32_000) => text.length > n ? `${text.slice(0, n)}\n…（仅截断 Web 预览）` : text;
 
-export function textContent(content, type = 'text') {
+function textContent(content, type = 'text') {
   if (typeof content === 'string') return type === 'text' ? content : '';
   if (!Array.isArray(content)) return '';
   return content.flatMap(block => {

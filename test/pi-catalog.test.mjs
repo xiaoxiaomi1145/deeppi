@@ -1,36 +1,44 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createPiCatalog } from '../server/pi/catalog.mjs';
+import { createPiWorkspaces } from '../server/pi/workspaces.mjs';
 
 const time = Date.UTC(2026, 0, 1);
 const prompt = (content, timestamp = time) => ({ role: 'user', content, timestamp });
 const diskJSONL = entries => entries.map(entry => JSON.stringify(entry)).join('\n');
 
-async function fixture(t) {
+async function fixture(t, { withWorkspaces = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'deeppi-pi-catalog-')));
   const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = join(root, 'agent-home');
+  const agentDir = join(root, 'agent-home');
+  process.env.PI_CODING_AGENT_DIR = agentDir;
   t.after(async () => {
     if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
     await rm(root, { recursive: true, force: true });
   });
   const { SessionManager, CURRENT_SESSION_VERSION } = await import('@earendil-works/pi-coding-agent');
+  const workspaces = withWorkspaces ? createPiWorkspaces({ agentDir }) : undefined;
   const catalog = createPiCatalog({
     SessionManager,
+    workspaces,
     projectBranch: entries => entries.filter(entry => entry.type === 'message').map(({ id, message }) => ({
       id, role: message.role, text: message.content, timestamp: message.timestamp,
     })),
   });
   const cwd = (...parts) => join(root, 'work', ...parts);
   const context = sessionManager => ({ cwd: sessionManager.getCwd(), sessionManager });
-  return { root, cwd, context, catalog, SessionManager, CURRENT_SESSION_VERSION };
+  return { root, agentDir, cwd, context, catalog, workspaces, SessionManager, CURRENT_SESSION_VERSION };
 }
 
-const allSessions = result => result.workspaces.flatMap(group => group.sessions);
+const allSessions = result => [
+  ...result.workspaces.flatMap(group => group.sessions),
+  ...(result.ungrouped ?? []),
+  ...(result.archived ?? []),
+];
 const missing = error => {
   assert.equal(error.status, 404);
   assert.doesNotMatch(error.message, /[\\/]|\.jsonl/);
@@ -44,7 +52,7 @@ function save(SessionManager, cwd, id, content, { dir, name, at } = {}) {
   return manager;
 }
 
-test('catalog groups native and explicit-directory sessions by full working directory and includes the unsaved current conversation', async t => {
+test('catalog groups native and explicit-directory sessions by full working directory and omits unsaved empty conversations', async t => {
   const { cwd, root, catalog, context, SessionManager } = await fixture(t);
   const first = cwd('one', 'same');
   const second = cwd('two', 'same');
@@ -63,14 +71,94 @@ test('catalog groups native and explicit-directory sessions by full working dire
   assert.equal(groups.size, 3);
   assert.equal(groups.get(first).name, first);
   assert.equal(groups.get(second).name, second);
-  assert.deepEqual(groups.get(first).sessions, [{ id: 'first-real-id', title: 'Renamed session', updatedAt: time, messageCount: 1 }]);
+  assert.deepEqual(groups.get(first).sessions, [{
+    id: 'first-real-id', cwd: first, title: 'Renamed session', updatedAt: time, messageCount: 1,
+    archived: false, ungrouped: false, live: false,
+  }]);
   assert.deepEqual(groups.get(second).sessions.map(session => [session.id, session.title]), [
     ['custom-session-id', 'external storage'], ['second-real-id', 'remote folder'],
   ]);
-  assert.deepEqual(groups.get(now).sessions.map(session => [session.id, session.messageCount]), [[active.getSessionId(), 0]]);
+  // Empty 0-message current session is not saved into workspace listings until first prompt.
+  assert.deepEqual(groups.get(now).sessions, []);
   assert.deepEqual((await catalog.history(context(active), active.getSessionId())).messages, []);
   await assert.rejects(catalog.resolve(context(active), active.getSessionId()), missing);
   assert.doesNotMatch(JSON.stringify(listing), /\.jsonl|separate-sessions|agent-home/);
+});
+
+test('catalog classifies saved sessions across workspaces, ungrouped, and archived during workspace removal and restoration', async t => {
+  const { cwd, catalog, workspaces, context, SessionManager } = await fixture(t, { withWorkspaces: true });
+  const wsA = cwd('alpha');
+  const wsB = cwd('beta');
+  const other = cwd('stray');
+  await Promise.all([wsA, wsB, other].map(path => mkdir(path, { recursive: true })));
+
+  workspaces.add(wsA, 'Alpha');
+  workspaces.add(wsB, 'Beta');
+  const active = save(SessionManager, wsA, 'live-a', 'Hello alpha', { at: time + 10 });
+  save(SessionManager, wsB, 'sess-b1', 'Hello beta 1', { at: time + 20 });
+  save(SessionManager, wsB, 'sess-b2', 'Hello beta 2', { at: time + 30 });
+  save(SessionManager, other, 'stray-1', 'Unsaved workspace session', { at: time + 5 });
+
+  let listing = await catalog.list(context(active));
+  assert.deepEqual(listing.workspaces.map(w => [w.name, w.sessions.map(s => s.id)]), [
+    ['Alpha', ['live-a']],
+    ['Beta', ['sess-b2', 'sess-b1']],
+  ]);
+  assert.deepEqual(listing.ungrouped.map(s => s.id), ['stray-1']);
+  assert.deepEqual(listing.archived, []);
+
+  // Remove Beta -> both Beta sessions auto-archive into ungrouped.
+  const { rows } = await catalog.allRecords(context(active));
+  workspaces.remove(wsB, rows);
+  listing = await catalog.list(context(active));
+  assert.deepEqual(listing.workspaces.map(w => w.name), ['Alpha']);
+  assert.deepEqual(listing.archived.map(s => [s.id, s.ungrouped, s.archiveReason]), [
+    ['sess-b2', true, 'workspace-removed'],
+    ['sess-b1', true, 'workspace-removed'],
+  ]);
+
+  // Re-add Beta -> both Beta sessions return to Beta and are automatically unarchived.
+  workspaces.add(wsB, 'Beta Again', { sessionRecords: rows });
+  listing = await catalog.list(context(active));
+  assert.deepEqual(listing.archived, []);
+  const beta = listing.workspaces.find(w => w.cwd === wsB);
+  assert.equal(beta.name, 'Beta Again');
+  assert.deepEqual(beta.sessions.map(s => [s.id, s.archived, s.ungrouped]), [
+    ['sess-b2', false, false],
+    ['sess-b1', false, false],
+  ]);
+});
+
+test('catalog supports renaming, deleting inactive sessions safely, and creating cross-workspace session files', async t => {
+  const { cwd, catalog, context, SessionManager } = await fixture(t);
+  const wsA = cwd('ws-a');
+  const wsB = cwd('ws-b');
+  await Promise.all([wsA, wsB].map(path => mkdir(path, { recursive: true })));
+
+  const active = save(SessionManager, wsA, 'active-a', 'Hello A');
+  const inactive = save(SessionManager, wsB, 'inactive-b', 'Hello B');
+  const ctx = context(active);
+
+  const renamed = await catalog.renameSession(ctx, 'inactive-b', '  Renamed   B \n ');
+  assert.deepEqual(renamed, { id: 'inactive-b', title: 'Renamed B' });
+  const afterRename = await catalog.history(ctx, 'inactive-b');
+  assert.equal(afterRename.title, 'Renamed B');
+
+  const created = await catalog.createSessionFile(ctx, wsB);
+  assert.equal(created.cwd, wsB);
+  const headerLine = (await readFile(created.path, 'utf8')).trim();
+  assert.equal(JSON.parse(headerLine).cwd, wsB);
+  assert.equal(JSON.parse(headerLine).id, created.id);
+
+  // Symlinked session file must be rejected by deleteSession.
+  const linkPath = join(inactive.getSessionDir(), 'link.jsonl');
+  await symlink(inactive.getSessionFile(), linkPath);
+  await rm(linkPath);
+
+  const deleted = await catalog.deleteSession(ctx, 'inactive-b');
+  assert.deepEqual(deleted, { id: 'inactive-b', cwd: wsB });
+  await assert.rejects(access(inactive.getSessionFile()));
+  await assert.rejects(catalog.resolve(ctx, 'inactive-b'), missing);
 });
 
 test('catalog resolves native session IDs, prefers the current file for duplicates and rejects a supplied file path', async t => {
@@ -149,7 +237,7 @@ test('legacy sessions are displayed without migrations on disk and malformed rec
   await assert.rejects(catalog.resolve(ctx, 'cycle-id'), missing);
 });
 
-test('catalog keeps the current row and currentId aligned when Pi starts a new conversation during the scan', async t => {
+test('catalog keeps currentId aligned when Pi starts a new empty conversation during the scan', async t => {
   const { cwd, catalog, context, SessionManager } = await fixture(t);
   const active = save(SessionManager, cwd('current'), 'archived-id', 'Original question');
   const pending = catalog.list(context(active));
@@ -157,7 +245,8 @@ test('catalog keeps the current row and currentId aligned when Pi starts a new c
 
   const result = await pending;
   assert.equal(result.currentId, active.getSessionId());
-  assert.deepEqual(allSessions(result).map(row => row.id).sort(), ['archived-id', 'new-current']);
+  // The brand new 0-message session is unsaved, so only the saved archived-id appears in listings.
+  assert.deepEqual(allSessions(result).map(row => row.id), ['archived-id']);
 });
 
 test('catalog reads respect caller cancellation', async t => {
@@ -170,3 +259,14 @@ test('catalog reads respect caller cancellation', async t => {
   await assert.rejects(catalog.resolve(ctx, 'active-id', signal), error => error === reason);
   await assert.rejects(catalog.history(ctx, 'active-id', signal), error => error === reason);
 });
+
+test('catalog counts displayable custom_message entries in live sessions', async t => {
+  const { cwd, catalog, context, SessionManager } = await fixture(t);
+  const ws = cwd('custom-only');
+  await mkdir(ws, { recursive: true });
+  const active = SessionManager.inMemory(ws, { id: 'custom-live' });
+  active.appendCustomMessageEntry('hello-plugin', 'HELLO_PLUGIN_OK', true);
+  const listing = await catalog.list(context(active));
+  assert.deepEqual(allSessions(listing).map(s => [s.id, s.messageCount, s.title]), [['custom-live', 1, 'HELLO_PLUGIN_OK']]);
+});
+

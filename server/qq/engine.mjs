@@ -273,7 +273,7 @@ export function createQqEngine({ dataDir, stickerStore, cleanupSession = () => {
       }
       if (keepStart) kept = kept.slice(keepStart);
       const lane = laneFor(record, route, tools, prompt, settings.cacheRetention);
-      let calls = 0, turns = 0;
+      let calls = 0, turns = 0, streamError;
       const agent = new Agent({
         initialState: { model: route.model, systemPrompt: prompt, messages: [...remembered, ...kept], tools, thinkingLevel: route.thinking ?? 'off' },
         sessionId: lane, toolExecution: 'sequential',
@@ -282,7 +282,10 @@ export function createQqEngine({ dataDir, stickerStore, cleanupSession = () => {
         finishTurn: () => ++turns >= 4 ? { action: 'end' } : undefined,
         streamFn(_model, context, options) {
           signal.throwIfAborted();
-          if (size(context.messages) > inputLimit) throw new AppError(400, '此轮工具结果超过 QQ 上下文上限。');
+          if (size(context.messages) > inputLimit) {
+            streamError = new AppError(400, '此轮工具结果超过 QQ 上下文上限。');
+            throw streamError;
+          }
           return request(route, context, { ...options, sessionId: lane, signal, maxTokens: maxOutput, cacheRetention: settings.cacheRetention }, 'chat');
         },
       });
@@ -290,6 +293,7 @@ export function createQqEngine({ dataDir, stickerStore, cleanupSession = () => {
       signal.addEventListener('abort', cancel, { once: true });
       try { await agent.prompt(latest); } finally { signal.removeEventListener('abort', cancel); }
       signal.throwIfAborted();
+      if (streamError) throw streamError;
       const final = agent.state.messages.findLast(message => message.role === 'assistant');
       if (!final || !['stop', 'length'].includes(final.stopReason)) throw new AppError(502, 'QQ 模型没有返回完整回复。');
       const reply = normalizeText(contentText(final)).slice(0, 3500);

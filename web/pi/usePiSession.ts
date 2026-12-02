@@ -24,17 +24,12 @@ function isDelta(value: unknown): value is Delta {
 }
 
 export function usePiSession() {
-  return usePiStream(piApi.events, isState);
-}
-
-export function usePiStream<T extends Pick<PiState, 'status' | 'messages'>>(
-  events: typeof piApi.events,
-  accepts: (value: unknown) => value is T,
-) {
-  const [state, setState] = useState<T | null>(null);
+  const [state, setState] = useState<PiState | null>(null);
   const [link, setLink] = useState<LinkStatus>('connecting');
   const [linkError, setLinkError] = useState('');
   const [attempt, reconnect] = useReducer((n: number) => n + 1, 0);
+  const [catalogVersion, bumpCatalog] = useReducer((n: number) => n + 1, 0);
+  const [pluginsVersion, bumpPlugins] = useReducer((n: number) => n + 1, 0);
 
   useEffect(() => {
     const newLink = () => { if (hasAccess()) reconnect(); };
@@ -99,9 +94,9 @@ export function usePiStream<T extends Pick<PiState, 'status' | 'messages'>>(
       const current: Connection = { controller: new AbortController(), startedAt: now, lastActivity: now, ready: false };
       stream = current;
       try {
-        await events((event, data) => {
+        await piApi.events((event, data) => {
           if (stream !== current) return;
-          if (event === 'state' && accepts(data)) {
+          if (event === 'state' && isState(data)) {
             // A complete snapshot supersedes deltas queued before it.
             dropPending();
             current.ready = true;
@@ -113,6 +108,10 @@ export function usePiStream<T extends Pick<PiState, 'status' | 'messages'>>(
             pending.push(data);
             if (pending.length >= 128) flush();
             else if (!frame) frame = requestAnimationFrame(flush);
+          } else if (event === 'catalog') {
+            bumpCatalog();
+          } else if (event === 'plugins') {
+            bumpPlugins();
           } else if (event === 'closed') terminate('closed');
         }, current.controller.signal, () => { current.lastActivity = Date.now(); });
       } catch (cause) {
@@ -167,7 +166,7 @@ export function usePiStream<T extends Pick<PiState, 'status' | 'messages'>>(
       window.removeEventListener('pageshow', visible);
       window.removeEventListener('online', online);
     };
-  }, [attempt, accepts, events]);
+  }, [attempt]);
 
-  return { state, link, linkError, reconnect };
+  return { state, link, linkError, reconnect, catalogVersion, pluginsVersion };
 }

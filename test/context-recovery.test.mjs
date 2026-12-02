@@ -212,3 +212,13 @@ test('startup Bash capability masks persisted settings and blocks the provider t
   assert.equal(calls[0].tools?.length ?? 0, 0);
   assert.equal(JSON.parse(await readFile(path, 'utf8')).settings.allowBash, false);
 });
+
+test('an oversized systemPrompt is rejected by the context budget before calling the provider', { timeout: 10_000 }, async t => {
+  const { sessions, id, calls } = await fixture(t,
+    (_request, res) => answer(res, { content: 'unexpected' }),
+    { settings: { systemPrompt: '规'.repeat(3200) } });
+  sessions.prompt(id, { text: 'hello' });
+  const view = await idle(sessions, id);
+  assert.match(view.error ?? '', /上下文预算/u);
+  assert.equal(calls.length, 0);
+});

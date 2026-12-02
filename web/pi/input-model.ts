@@ -1,8 +1,8 @@
 import type { SessionStatus } from '../types';
-import type { PiCommand, PiSkill } from './model';
+import type { CommandKind, PiCommand, PiSkill } from './model';
 
-export interface InputToken { kind: 'slash' | 'skill'; start: number; end: number; query: string }
-export interface InputSuggestion { name: string; value: string; description: string; hint?: string; terminal?: boolean }
+interface InputToken { kind: 'slash' | 'skill'; start: number; end: number; query: string }
+export interface InputSuggestion { name: string; value: string; description: string; hint?: string; badge?: string; kind?: CommandKind; terminal?: boolean }
 const word = /^([A-Za-z0-9_.:-]*)/u;
 const slashLine = /^\/([\w][\w.:-]*)(?=\s|$)/u;
 
@@ -20,16 +20,35 @@ export function inputToken(value: string, caret: number): InputToken | null {
   return { kind: 'skill', start, end: caret + suffix, query: skill[2] ?? '' };
 }
 
+function commandBadge(command: PiCommand): string | undefined {
+  if (command.kind === 'extension') return command.plugin ? `插件 · ${command.plugin}` : '插件指令';
+  if (command.kind === 'prompt') return '模板';
+  if (command.kind === 'skill') return '技能';
+  if (command.kind === 'terminal') return '仅终端';
+  return undefined;
+}
+
 export function inputSuggestions(token: InputToken | null, skills: readonly PiSkill[], commands: readonly PiCommand[]): InputSuggestion[] {
   if (!token) return [];
   const query = token.query.toLowerCase();
-  const values = token.kind === 'skill'
+  const values: InputSuggestion[] = token.kind === 'skill'
     ? skills.map(skill => ({ name: skill.name, value: `@skills:${skill.name}`, description: skill.description }))
-    : commands.map(command => ({ name: command.name, value: `/${command.name}`, description: command.description ?? '', hint: command.argumentHint,
-      terminal: command.kind === 'terminal' }));
-  const matches = (value: InputSuggestion) => `${value.name} ${value.description}`.toLowerCase().includes(query);
-  const rank = (value: InputSuggestion) => (value.name.toLowerCase().startsWith(query) ? 0 : 1) + (value.terminal ? 2 : 0);
-  return values.filter(matches).sort((left, right) => rank(left) - rank(right)).slice(0, 8);
+    : commands.map(command => ({
+      name: command.name,
+      value: `/${command.name}`,
+      description: command.description ?? '',
+      hint: command.argumentHint,
+      badge: commandBadge(command),
+      kind: command.kind,
+      terminal: command.kind === 'terminal',
+    }));
+  const matches = (value: InputSuggestion) => `${value.name} ${value.description} ${value.badge ?? ''}`.toLowerCase().includes(query);
+  const rank = (value: InputSuggestion) => {
+    const prefix = value.name.toLowerCase().startsWith(query) ? 0 : 1;
+    const group = value.terminal ? 4 : value.kind === 'extension' ? 0 : value.kind === 'native' ? 1 : 2;
+    return prefix * 10 + group;
+  };
+  return values.filter(matches).sort((left, right) => rank(left) - rank(right)).slice(0, 12);
 }
 
 export function insertInputToken(text: string, token: InputToken, value: string) {

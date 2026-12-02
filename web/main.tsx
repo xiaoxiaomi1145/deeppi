@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import type { FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { errorText } from './api';
@@ -13,6 +13,7 @@ import { pathName, WorkspaceDrawer } from './WorkspaceDrawer';
 import type { SessionStatus, SessionSummary } from './types';
 import { useDeeppi } from './useDeeppi';
 import { useTheme } from './theme';
+import { useMobileViewport } from './useMobileViewport';
 import { Button } from './upstream/Button';
 import { IconButton } from './upstream/IconButton';
 import { IconDataOutline16, IconMenuOutline20, IconPanelLeftOutline16, NewChatIcon } from './upstream/icons';
@@ -25,37 +26,7 @@ import welcome from './upstream/Welcome.module.css';
 import styles from './Client.module.css';
 
 const statusLabels: Record<SessionStatus, string> = { idle: '空闲', running: '生成中', compacting: '压缩中', stopping: '正在停止' };
-const mobileQuery = '(max-width: 767px)';
 type Modal = { kind: 'sidebar' | 'globalSettings' | 'sessionSettings' | 'workspace' | 'context' } | { kind: 'rename' | 'delete'; target: SessionSummary };
-
-function useMobileViewport() {
-  const [mobile, setMobile] = useState(() => matchMedia(mobileQuery).matches);
-  useEffect(() => {
-    const media = matchMedia(mobileQuery);
-    const viewport = window.visualViewport;
-    const root = document.documentElement;
-    function update() {
-      setMobile(media.matches);
-      if (!media.matches || !viewport || viewport.scale !== 1) {
-        root.style.removeProperty('--app-viewport-height');
-        root.style.removeProperty('--app-viewport-top');
-        return;
-      }
-      root.style.setProperty('--app-viewport-height', `${viewport.height}px`);
-      root.style.setProperty('--app-viewport-top', `${viewport.offsetTop}px`);
-    }
-    media.addEventListener('change', update);
-    viewport?.addEventListener('resize', update);
-    viewport?.addEventListener('scroll', update);
-    update();
-    return () => {
-      media.removeEventListener('change', update);
-      viewport?.removeEventListener('resize', update);
-      viewport?.removeEventListener('scroll', update);
-    };
-  }, []);
-  return mobile;
-}
 
 function SessionAction({ mode, target, onClose, onSubmit, pending }: {
   mode: 'rename' | 'delete';
@@ -175,6 +146,7 @@ function App() {
   );
   const composer = (
     <Composer text={draft} onText={setDraft} onSend={() => void send()} onStop={() => void stop()} onSettings={openSession}
+      canContinue={Boolean(session?.canContinue && !busy && !pending && !needsConnection)} onContinue={() => void resume()}
       allowSend={ready && !pending && status === 'idle' && !needsConnection} canStop={canStop} busy={busy}
       stopping={stopping || status === 'stopping'} empty={empty} />
   );

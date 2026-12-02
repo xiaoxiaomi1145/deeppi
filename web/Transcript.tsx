@@ -19,7 +19,7 @@ import {
 } from './transcript-gpu';
 import styles from './Transcript.module.css';
 
-export interface TranscriptProps {
+interface TranscriptProps {
   messages: readonly MessageView[];
 }
 
@@ -156,29 +156,41 @@ export function Transcript({ messages }: TranscriptProps) {
   const [revealedEarlier, setRevealedEarlier] = useState(0);
   const [showJump, setShowJump] = useState(false);
   const [selectedRoundId, setSelectedRoundId] = useState<string | null>(null);
+  const [pendingScrollId, setPendingScrollId] = useState<string | null>(null);
   const rounds = useMemo(() => buildRounds(messages), [messages]);
   const roundIndex = useMemo(() => new Map(rounds.map((round, index) => [round.id, index] as const)), [rounds]);
   const window = useMemo(() => selectRoundWindow(rounds, { revealedEarlier }), [rounds, revealedEarlier]);
-  const selectedIndex = Math.max(0, selectedRoundId ? (roundIndex.get(selectedRoundId) ?? 0) : 0);
+  const latestIndex = Math.max(0, rounds.length - 1);
+  const selectedIndex = selectedRoundId ? (roundIndex.get(selectedRoundId) ?? latestIndex) : latestIndex;
 
-  function goToRound(id: string, index: number) {
+  function goToRound(id: string) {
     setSelectedRoundId(id);
-    if (!roundNodes.current.has(id) && window.hiddenCount > 0) {
+    follow.current = false;
+    const node = roundNodes.current.get(id);
+    if (node) {
+      setPendingScrollId(null);
+      node.scrollIntoView({ block: 'center', behavior: 'auto' });
+      return;
+    }
+    setPendingScrollId(id);
+    if (window.hiddenCount > 0) {
       setRevealedEarlier((current) => current + window.hiddenCount);
     }
-    roundNodes.current.get(id)?.scrollIntoView({ block: 'center', behavior: 'auto' });
   }
 
   function moveRound(direction: -1 | 1) {
     if (rounds.length === 0) return;
     const next = Math.min(rounds.length - 1, Math.max(0, selectedIndex + direction));
-    goToRound(rounds[next].id, next);
+    goToRound(rounds[next].id);
   }
 
   useEffect(() => {
-    if (!selectedRoundId) return;
-    roundNodes.current.get(selectedRoundId)?.scrollIntoView({ block: 'center', behavior: 'auto' });
-  }, [selectedRoundId, window.visible.length]);
+    if (!pendingScrollId) return;
+    const node = roundNodes.current.get(pendingScrollId);
+    if (!node) return;
+    node.scrollIntoView({ block: 'center', behavior: 'auto' });
+    setPendingScrollId(null);
+  }, [pendingScrollId, window.visible.length]);
 
   useLayoutEffect(() => {
     const element = scroll.current;
@@ -220,7 +232,7 @@ export function Transcript({ messages }: TranscriptProps) {
 
   return (
     <div className={styles.frame}>
-      <HistoryNavigator rounds={rounds} onSelect={goToRound} />
+      <HistoryNavigator rounds={rounds} onSelect={(id) => goToRound(id)} />
       <div className={styles.navigatorControls}>
         <button type="button" onClick={() => moveRound(-1)} disabled={!rounds.length || selectedIndex <= 0}>上一轮</button>
         <span aria-live="polite">{rounds.length ? `第 ${selectedIndex + 1} / ${rounds.length} 轮` : '暂无对话'}</span>
@@ -239,6 +251,7 @@ export function Transcript({ messages }: TranscriptProps) {
             clientHeight: element.clientHeight,
             scrollTop: element.scrollTop,
           });
+          if (nearEnd && !follow.current && !pendingScrollId) setSelectedRoundId(null);
           follow.current = nearEnd;
           setShowJump(!nearEnd);
         }}
@@ -266,6 +279,8 @@ export function Transcript({ messages }: TranscriptProps) {
       {showJump && <button className={styles.jump} type="button" onClick={() => {
         if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
         follow.current = true;
+        setSelectedRoundId(null);
+        setPendingScrollId(null);
         setShowJump(false);
       }} aria-label="回到最新消息">回到最新</button>}
     </div>

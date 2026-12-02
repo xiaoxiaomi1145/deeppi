@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { errorText } from '../api';
 import { Overlay, Panel } from '../Overlay';
 import { compactPayload, type ContextPolicy, type PiState } from './model';
@@ -10,11 +10,21 @@ const defaultPolicy: ContextPolicy = { threshold: null, focus: '' };
 
 export function ContextPanel({ state, writable, onClose }: { state: PiState; writable: boolean; onClose: () => void }) {
   const applied = state.context.policy ?? defaultPolicy;
-  const [rule, setRule] = useState<ContextPolicy>(applied);
+  const [{ rule }, setPolicyForm] = useState<{ initial: ContextPolicy; rule: ContextPolicy }>({ initial: applied, rule: applied });
   const [focus, setFocus] = useState('');
   const [enhanced, setEnhanced] = useState(false);
   const [pending, setPending] = useState<'save' | 'compact' | null>(null);
   const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null);
+  useEffect(() => {
+    setPolicyForm((prev) => {
+      if (prev.initial.threshold === applied.threshold && prev.initial.focus === applied.focus) return prev;
+      const nextRule: ContextPolicy = {
+        threshold: prev.rule.threshold === prev.initial.threshold ? applied.threshold : prev.rule.threshold,
+        focus: prev.rule.focus === prev.initial.focus ? applied.focus : prev.rule.focus,
+      };
+      return { initial: applied, rule: nextRule };
+    });
+  }, [applied.threshold, applied.focus]);
   const { tokens, window: limit, native, thresholdTokens } = state.context;
   const canEdit = writable && !pending;
   const canCompact = canEdit && !!state.model;
@@ -27,6 +37,7 @@ export function ContextPanel({ state, writable, onClose }: { state: PiState; wri
     setMessage(null);
     try {
       await piApi.settings({ context: rule });
+      setPolicyForm({ initial: rule, rule });
       setMessage({ error: false, text: '已保存此 Pi 会话的上下文规则。' });
     } catch (cause) { setMessage({ error: true, text: errorText(cause) }); }
     finally { setPending(null); }
@@ -41,7 +52,10 @@ export function ContextPanel({ state, writable, onClose }: { state: PiState; wri
     } catch (cause) { setMessage({ error: true, text: errorText(cause) }); }
     finally { setPending(null); }
   }
-  function update(patch: Partial<ContextPolicy>) { setRule(previous => ({ ...previous, ...patch })); setMessage(null); }
+  function update(patch: Partial<ContextPolicy>) {
+    setPolicyForm(previous => ({ ...previous, rule: { ...previous.rule, ...patch } }));
+    setMessage(null);
+  }
 
   return <Overlay title="上下文" side="right" onClose={onClose}>
     <Panel title="上下文" onClose={onClose} footer={<>

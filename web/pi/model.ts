@@ -1,7 +1,7 @@
 import type { Delta, MessageView, SessionStatus } from '../types';
 
 export interface ModelRef { provider: string; id: string }
-export interface PiModel extends ModelRef { name: string }
+interface PiModel extends ModelRef { name: string }
 export interface PiModelOption extends PiModel { reasoning: boolean; contextWindow: number; maxOutputTokens: number; levels: string[] }
 
 export const thinkingLabels: Record<string, string> = {
@@ -16,22 +16,99 @@ export function thinkingFor(levels: readonly string[], requested: string): strin
   return levels.includes('off') ? 'off' : levels[0] ?? 'off';
 }
 export interface PiSkill { name: string; description: string }
-export type CommandKind = 'native' | 'prompt' | 'skill' | 'terminal';
-export interface PiCommand { name: string; description?: string; argumentHint?: string; kind: CommandKind }
-export type PiPanel = 'model' | 'conversation' | 'context' | 'tools' | 'resources' | 'help' | 'sessions';
-export interface PromptResult { ok: true; panel?: PiPanel; copy?: string; notice?: string; sessionChanged?: true }
-export interface ContextPolicy { threshold: number | null; focus: string }
-export interface NativeCompaction { enabled: boolean; reserveTokens: number; keepRecentTokens: number }
-export type ModelProtocol = 'openai-completions' | 'openai-responses' | 'anthropic-messages' | 'google-generative-ai' | 'mistral-conversations';
-export interface WebModelConfig {
-  slug: string; protocol: ModelProtocol; modelId: string; name: string; baseUrl: string;
-  contextWindow: number; maxOutputTokens: number; reasoning: boolean;
+export type CommandKind = 'native' | 'extension' | 'prompt' | 'skill' | 'terminal';
+export interface PiCommand { name: string; description?: string; argumentHint?: string; kind: CommandKind; plugin?: string }
+type PiPanel = 'model' | 'conversation' | 'context' | 'tools' | 'resources' | 'help' | 'sessions' | 'manager' | 'archive' | 'plugins';
+type ArchiveReason = 'manual' | 'workspace-removed';
+export interface PromptResult {
+  ok: true;
+  panel?: PiPanel;
+  copy?: string;
+  notice?: string;
+  sessionChanged?: true;
+  newChat?: true;
+  cwd?: string;
+  sessionId?: string;
+  extensionCommand?: string;
 }
-export interface WebModel extends WebModelConfig, ModelRef { hasKey: boolean }
-export type WebModelAction = { action: 'remove'; slug: string }
-  | (WebModelConfig & { action: 'save'; editing: boolean; apiKey?: string; use: boolean });
-export interface PiTool { name: string; description: string; active: boolean; exposure?: unknown }
-export interface PiMcp { name: string; transport: 'http' | 'stdio'; enabled: boolean; exposure?: unknown; source: 'pi' | 'session'; tools: number }
+interface PiUiPrompt { kind: string; title?: string }
+interface PiPluginCommand { name: string; description: string }
+interface PiPackageInfo {
+  source: string;
+  scope: 'user' | 'project';
+  kind: 'npm' | 'git' | 'local';
+  installedPath?: string;
+  isSelf: boolean;
+  canRemove: boolean;
+  canUpdate: boolean;
+  extensionCount: number;
+  enabledCount: number;
+  commands: PiPluginCommand[];
+}
+export interface PiExtensionInfo {
+  id: string;
+  name: string;
+  path: string;
+  scope: 'user' | 'project' | 'temporary';
+  origin: 'package' | 'top-level';
+  source: string;
+  enabled: boolean;
+  isSelf: boolean;
+  canToggle: boolean;
+  commands: PiPluginCommand[];
+}
+interface PiExtensionPathEntry {
+  path: string;
+  scope: 'user' | 'project';
+  isSelf: boolean;
+  canRemove: boolean;
+}
+export interface PiPluginsSnapshot {
+  packages: PiPackageInfo[];
+  extensions: PiExtensionInfo[];
+  extensionPaths: PiExtensionPathEntry[];
+  projectTrusted: boolean;
+  pendingReload: boolean;
+  canReload: boolean;
+}
+export type PluginAction =
+  | { action: 'install'; source: string; scope: 'user' | 'project'; confirmed: true; reload?: boolean }
+  | { action: 'remove'; source: string; scope: 'user' | 'project'; reload?: boolean }
+  | { action: 'update'; source?: string; reload?: boolean }
+  | { action: 'toggle'; path: string; scope: 'user' | 'project'; origin: 'package' | 'top-level'; source: string; enabled: boolean; reload?: boolean }
+  | { action: 'add-path'; path: string; scope: 'user' | 'project'; confirmed: true; reload?: boolean }
+  | { action: 'remove-path'; path: string; scope: 'user' | 'project'; reload?: boolean }
+  | { action: 'reload' };
+export interface PluginActionResult {
+  ok: true;
+  reloaded?: boolean;
+  reloadRequired?: boolean;
+  notice?: string;
+}
+export interface ContextPolicy { threshold: number | null; focus: string }
+interface NativeCompaction { enabled: boolean; reserveTokens: number; keepRecentTokens: number }
+export type ModelProtocol = 'openai-completions' | 'openai-responses' | 'anthropic-messages' | 'google-generative-ai' | 'mistral-conversations' | 'azure-openai-responses';
+export interface WebModelConfig {
+  provider: string;
+  protocol: string;
+  modelId: string;
+  name: string;
+  baseUrl: string;
+  contextWindow: number;
+  maxOutputTokens: number;
+  reasoning: boolean;
+}
+export interface WebModel extends WebModelConfig, ModelRef {
+  hasKey: boolean;
+  keyKind?: 'none' | 'literal' | 'env' | 'command';
+  keyRef?: string;
+}
+export type WebModelAction =
+  | { action: 'reload' }
+  | { action: 'remove'; provider: string; modelId?: string }
+  | (WebModelConfig & { action: 'save'; editing: boolean; previousModelId?: string; apiKey?: string; use: boolean });
+interface PiTool { name: string; description: string; active: boolean; exposure?: unknown }
+interface PiMcp { name: string; transport: 'http' | 'stdio'; enabled: boolean; exposure?: unknown; source: 'pi' | 'session'; tools: number }
 export type AddonId = 'compact' | 'bash';
 export interface PiState {
   id: string;
@@ -39,9 +116,12 @@ export interface PiState {
   cwd: string;
   status: SessionStatus;
   connected: boolean;
+  archived?: boolean;
+  archiveReason?: ArchiveReason;
+  ungrouped?: boolean;
   model: PiModel | null;
   models: PiModelOption[];
-  webModels?: { models: WebModel[]; error?: string };
+  webModels?: { path?: string; models: WebModel[]; error?: string };
   commands?: PiCommand[];
   thinking: string;
   levels: string[];
@@ -52,20 +132,64 @@ export interface PiState {
   canImport: boolean;
   messages: MessageView[];
   context: { tokens: number | null; window: number | null; policy?: ContextPolicy; native?: NativeCompaction; thresholdTokens?: number | null };
+  uiPrompt?: PiUiPrompt;
   error?: string;
   addons?: Record<AddonId, boolean>;
 }
 
-export interface PiSessionSummary { id: string; title: string; updatedAt: number; messageCount: number }
-export interface PiWorkspace { cwd: string; name: string; sessions: PiSessionSummary[] }
-export interface PiCatalog { currentId: string; workspaces: PiWorkspace[] }
+export interface PiSessionSummary {
+  id: string;
+  cwd: string;
+  title: string;
+  updatedAt: number;
+  messageCount: number;
+  archived?: boolean;
+  archiveReason?: ArchiveReason;
+  ungrouped?: boolean;
+  live?: boolean;
+}
+interface PiWorkspace { cwd: string; name: string; saved?: boolean; sessions: PiSessionSummary[] }
+export interface PiCatalog {
+  currentId: string;
+  currentCwd?: string;
+  workspaces: PiWorkspace[];
+  ungrouped: PiSessionSummary[];
+  archived: PiSessionSummary[];
+  error?: string;
+}
 export interface PiHistory { id: string; title: string; cwd: string; updatedAt: number; messages: MessageView[] }
 
+export type WorkspaceAction =
+  | { action: 'add'; path: string; name?: string }
+  | { action: 'rename'; path: string; name: string }
+  | { action: 'remove'; path: string };
+export interface WorkspaceActionResult {
+  ok: true;
+  workspace?: { cwd: string; name: string };
+  added?: boolean;
+  restoredCount?: number;
+  cwd?: string;
+  archivedCount?: number;
+}
+export type SessionManageAction =
+  | { action: 'archive'; id: string }
+  | { action: 'unarchive'; id: string }
+  | { action: 'rename'; id: string; title: string }
+  | { action: 'delete'; id: string };
+export interface SessionManageResult {
+  ok: true;
+  id: string;
+  title?: string;
+  archived?: boolean;
+  sessionChanged?: boolean;
+}
+export type GlobalFilterTab = 'all' | 'active' | 'ungrouped' | 'archived';
+
 export type Delivery = 'steer' | 'followUp';
-export interface PromptPayload { text: string; mode?: Delivery; skill?: string }
+export interface PromptPayload { text: string; mode?: Delivery; skill?: string; cwd?: string }
 export interface CompactPayload { focus?: string; enhanced?: true }
 export interface SettingsPatch { title?: string; model?: ModelRef; thinking?: string; systemPrompt?: string; activeTools?: string[]; context?: Partial<ContextPolicy> }
-export type SettingsDraft = Required<Omit<SettingsPatch, 'model' | 'context'>> & { model: ModelRef | null };
+type SettingsDraft = Required<Omit<SettingsPatch, 'model' | 'context'>> & { model: ModelRef | null };
 export type ResourceAction =
   | { action: 'register-mcp'; name: string; transport: 'http' | 'stdio'; url?: string; command?: string; args?: string[]; tokenEnv?: string; exposure?: string; confirmed: true }
   | { action: 'remove-mcp'; name: string }
@@ -100,10 +224,10 @@ export function applyPiDeltas<T extends Pick<PiState, 'status' | 'messages'>>(st
   return next ? { ...state, messages: next } : state;
 }
 
-export function promptPayload(text: string, status: SessionStatus, delivery: Delivery, skill: string): PromptPayload | null {
+export function promptPayload(text: string, status: SessionStatus, delivery: Delivery, skill: string, cwd?: string): PromptPayload | null {
   const value = text.trim();
   if (!value || (status !== 'idle' && status !== 'running')) return null;
-  return { text: value, ...(status === 'running' && { mode: delivery }), ...(skill && { skill }) };
+  return { text: value, ...(status === 'running' && { mode: delivery }), ...(skill && { skill }), ...(cwd && { cwd }) };
 }
 
 export function compactPayload(focus: string, enhanced: boolean, enabled: boolean): CompactPayload {
@@ -120,6 +244,42 @@ export function settingsDraft(state: PiState): SettingsDraft {
   return { title, thinking, systemPrompt, model: state.model, activeTools: state.tools.filter((tool) => tool.active).map((tool) => tool.name) };
 }
 
+function sameToolSet(left: readonly string[], right: readonly string[]) {
+  if (left.length !== right.length) return false;
+  const set = new Set(left);
+  return right.every((name) => set.has(name));
+}
+
+export function reconcileSettingsDraft(initial: SettingsDraft, draft: SettingsDraft, latest: SettingsDraft): {
+  initial: SettingsDraft;
+  draft: SettingsDraft;
+} {
+  const sameInitial = initial.title === latest.title
+    && initial.systemPrompt === latest.systemPrompt
+    && initial.thinking === latest.thinking
+    && modelKey(initial.model) === modelKey(latest.model)
+    && sameToolSet(initial.activeTools, latest.activeTools);
+  if (sameInitial) return { initial, draft };
+
+  const nextDraft: SettingsDraft = { ...draft };
+  if (draft.title === initial.title) nextDraft.title = latest.title;
+  if (draft.systemPrompt === initial.systemPrompt) nextDraft.systemPrompt = latest.systemPrompt;
+  if (modelKey(draft.model) === modelKey(initial.model)) nextDraft.model = latest.model;
+  if (draft.thinking === initial.thinking) nextDraft.thinking = latest.thinking;
+  if (sameToolSet(draft.activeTools, initial.activeTools)) {
+    nextDraft.activeTools = latest.activeTools;
+  } else {
+    const initialSet = new Set(initial.activeTools);
+    const latestSet = new Set(latest.activeTools);
+    const merged = draft.activeTools.filter((name) => !initialSet.has(name) || latestSet.has(name));
+    for (const name of latest.activeTools) {
+      if (!initialSet.has(name) && !merged.includes(name)) merged.push(name);
+    }
+    nextDraft.activeTools = merged;
+  }
+  return { initial: latest, draft: nextDraft };
+}
+
 export function settingsPatch(original: SettingsDraft, draft: SettingsDraft): SettingsPatch {
   const patch: SettingsPatch = {};
   if (original.title !== draft.title && draft.title.trim() !== original.title) patch.title = draft.title.trim();
@@ -128,8 +288,7 @@ export function settingsPatch(original: SettingsDraft, draft: SettingsDraft): Se
   if (draft.model && modelKey(original.model) !== modelKey(draft.model)) {
     patch.model = { provider: draft.model.provider, id: draft.model.id };
   }
-  const active = new Set(original.activeTools);
-  if (active.size !== draft.activeTools.length || draft.activeTools.some((name) => !active.has(name))) patch.activeTools = draft.activeTools;
+  if (!sameToolSet(original.activeTools, draft.activeTools)) patch.activeTools = draft.activeTools;
   return patch;
 }
 
@@ -139,4 +298,51 @@ export function visibleHistory<T extends { id: string }>(history: T | null, curr
 
 export function workspaceLabel(cwd: string) {
   return cwd.split(/[\\/]/u).filter(Boolean).at(-1) || cwd || '工作区';
+}
+
+export function workspaceNameFor(catalog: PiCatalog | null, cwd: string) {
+  if (!cwd) return '未分组';
+  return catalog?.workspaces.find((workspace) => workspace.cwd === cwd)?.name ?? workspaceLabel(cwd);
+}
+
+export function findCatalogSession(catalog: PiCatalog | null, id?: string): PiSessionSummary | null {
+  if (!catalog || !id) return null;
+  for (const workspace of catalog.workspaces) {
+    const found = workspace.sessions.find((session) => session.id === id);
+    if (found) return found;
+  }
+  return catalog.ungrouped.find((session) => session.id === id)
+    ?? catalog.archived.find((session) => session.id === id)
+    ?? null;
+}
+
+export function catalogCounts(catalog: PiCatalog | null) {
+  const workspaces = catalog?.workspaces.length ?? 0;
+  const active = catalog?.workspaces.reduce((sum, workspace) => sum + workspace.sessions.length, 0) ?? 0;
+  const ungrouped = catalog?.ungrouped.length ?? 0;
+  const archived = catalog?.archived.length ?? 0;
+  return { workspaces, active, ungrouped, archived, total: active + ungrouped + archived };
+}
+
+export function filterGlobalSessions(
+  catalog: PiCatalog | null,
+  { tab, query, workspaceCwd }: { tab: GlobalFilterTab; query: string; workspaceCwd?: string },
+): PiSessionSummary[] {
+  if (!catalog) return [];
+  let source: PiSessionSummary[];
+  if (tab === 'active') source = catalog.workspaces.flatMap((workspace) => workspace.sessions);
+  else if (tab === 'ungrouped') source = catalog.ungrouped;
+  else if (tab === 'archived') source = catalog.archived;
+  else source = [...catalog.workspaces.flatMap((workspace) => workspace.sessions), ...catalog.ungrouped, ...catalog.archived];
+
+  const clean = query.trim().toLocaleLowerCase();
+  const names = new Map(catalog.workspaces.map((workspace) => [workspace.cwd, workspace.name]));
+  return source
+    .filter((session) => {
+      if (workspaceCwd && session.cwd !== workspaceCwd) return false;
+      if (!clean) return true;
+      const wsName = names.get(session.cwd) ?? workspaceLabel(session.cwd);
+      return `${session.title} ${wsName} ${session.cwd}`.toLocaleLowerCase().includes(clean);
+    })
+    .sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }

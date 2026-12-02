@@ -1,8 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import styles from './Pi.module.css';
+import { useEffect, useState } from 'react';
+
+const mobileQuery = '(max-width: 767px)';
 
 export function useMobileViewport() {
-  const mobileQuery = '(max-width: 767px)';
   const [mobile, setMobile] = useState(() => matchMedia(mobileQuery).matches);
   useEffect(() => {
     const query = matchMedia(mobileQuery);
@@ -31,8 +31,4 @@ export function useMobileViewport() {
     };
   }, []);
   return mobile;
-}
-
-export function Empty({ title, children }: { title: string; children: ReactNode }) {
-  return <section className={styles.empty}><span className={styles.emptyMark} aria-hidden="true">π</span><h2>{title}</h2>{children}</section>;
 }

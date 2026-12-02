@@ -140,9 +140,10 @@ def run_smoke(extension, browser):
 
 
 def _run_session(extension, browser, home, upstream):
-    cwd, archive_cwd = home / 'project', home / 'archive'
+    cwd, archive_cwd, second_cwd = home / 'project', home / 'archive', home / 'second'
     cwd.mkdir()
     archive_cwd.mkdir()
+    second_cwd.mkdir()
     upstream_url = f'http://127.0.0.1:{upstream.server_port}'
     env = {key: os.environ[key] for key in ('PATH', 'PREFIX', 'TMPDIR', 'LD_LIBRARY_PATH') if key in os.environ}
     env.update(HOME=str(home), PI_CODING_AGENT_DIR=str(home / 'agent'), TERM='xterm-256color',
@@ -159,20 +160,35 @@ def _run_session(extension, browser, home, upstream):
                             cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
     os.close(slave)
     output = bytearray()
+    output_lock = threading.Lock()
+    stop_drain = threading.Event()
+
+    def drain_pty():
+        while not stop_drain.is_set():
+            if select.select([master], [], [], .05)[0]:
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                with output_lock:
+                    output.extend(chunk)
+                    if len(output) > 262144:
+                        del output[:-131072]
+
+    drain_thread = threading.Thread(target=drain_pty, daemon=True)
+    drain_thread.start()
 
     def terminal(pattern, timeout=20):
         def check():
-            if select.select([master], [], [], .08)[0]:
-                try:
-                    output.extend(os.read(master, 65536))
-                except OSError:
-                    pass
-            return re.search(pattern, output)
+            with output_lock:
+                return re.search(pattern, output)
         return wait_for(check, 'Pi TUI did not print the expected marker', timeout)
 
     try:
         terminal(rb'DEEPPI FIXTURE READY')
-        os.write(master, b'/deeppi\r')
+        os.write(master, b'/pi web\r')
         link = terminal(rb'(http://127\.0\.0\.1:\d+)/#access=([0-9A-Za-z_-]{43})')
         origin, access = link[1].decode(), link[2].decode()
 
@@ -192,11 +208,7 @@ def _run_session(extension, browser, home, upstream):
         if browser:
             print(f'{origin}/#access={access}', flush=True)
             while proc.poll() is None:
-                if select.select([master], [], [], .25)[0]:
-                    try:
-                        os.read(master, 65536)
-                    except OSError:
-                        break
+                time.sleep(.25)
             return
 
         api('state', status=401, auth=False)
@@ -204,18 +216,74 @@ def _run_session(extension, browser, home, upstream):
         assert state['cwd'] == str(cwd) and state['model']['provider'] == 'deeppi-env-deepseek', state.get('model')
         assert state['addons'] == dict(compact=False, bash=False)
         native_id = state['id']
+
+        # /pi web auto-added cwd to workspaces; unsaved empty current session is NOT listed yet.
         catalog = api('catalog')
         assert catalog['currentId'] == native_id
+        assert [w['cwd'] for w in catalog['workspaces']] == [str(cwd)], catalog['workspaces']
+        assert catalog['workspaces'][0]['sessions'] == [], catalog['workspaces'][0]['sessions']
+        assert [s['id'] for s in catalog['ungrouped']] == [archive['id']], catalog['ungrouped']
+
+        # Read-only directory browse + add second workspace.
+        listing = api('directories?' + urllib.parse.urlencode({'path': str(home)}))
+        assert any(f['path'] == str(second_cwd) for f in listing['folders'])
+        added_ws = api('workspaces', {'action': 'add', 'path': str(second_cwd), 'name': 'Second WS'}, 'POST')
+        assert added_ws['added'] is True and added_ws['workspace']['name'] == 'Second WS'
+
         history = api('history?' + urllib.parse.urlencode({'id': archive['id']}))
         assert any(m['text'] == 'Archived reply fixture' for m in history['messages'])
         assert api('state')['id'] == native_id and Path(archive['path']).read_bytes() == archived
         assert api('probe', {}, 'POST')['model'] == 'deepseek-flash'
-        api('prompt', {'text': 'Native Web prompt fixture'}, 'POST', status=202)
 
-        def completed():
-            live = api('state')
-            return live['status'] == 'idle' and any(m['text'] == '本地测试模型回复' for m in live['messages'])
-        wait_for(completed, 'Native Web prompt did not reach the transcript')
+        # Triggering first message saves the conversation in cwd.
+        api('prompt', {'text': 'Native Web prompt fixture'}, 'POST', status=202)
+        wait_for(lambda: api('state')['status'] == 'idle' and any(m['text'] == '本地测试模型回复' for m in api('state')['messages']),
+                 'Native Web prompt did not reach the transcript')
+        catalog = api('catalog')
+        project_ws = next(w for w in catalog['workspaces'] if w['cwd'] == str(cwd))
+        assert [s['id'] for s in project_ws['sessions']] == [native_id]
+
+        # Lazy cross-workspace new chat: triggers real Pi session only upon sending first message.
+        new_chat = api('prompt', {'text': '/new'}, 'POST', status=202)
+        assert new_chat.get('newChat') is True
+        cross = api('prompt', {'text': 'Second workspace lazy prompt', 'cwd': str(second_cwd)}, 'POST', status=202)
+        assert cross.get('sessionChanged') is True
+        second_id = cross['sessionId']
+        wait_for(lambda: api('state')['id'] == second_id and api('state')['status'] == 'idle'
+                 and any(m['text'] == '本地测试模型回复' for m in api('state')['messages']),
+                 'Cross-workspace lazy new chat did not complete')
+        assert api('state')['cwd'] == str(second_cwd)
+
+        # Delete second workspace -> its session auto-archives into ungrouped.
+        removed = api('workspaces', {'action': 'remove', 'path': str(second_cwd)}, 'POST')
+        assert removed['archivedCount'] == 1
+        catalog = api('catalog')
+        assert not any(w['cwd'] == str(second_cwd) for w in catalog['workspaces'])
+        archived_entry = next(s for s in catalog['archived'] if s['id'] == second_id)
+        assert archived_entry['ungrouped'] is True and archived_entry['archiveReason'] == 'workspace-removed'
+        live_after_remove = api('state')
+        assert live_after_remove['archived'] is True and live_after_remove['ungrouped'] is True
+
+        # Re-add second workspace -> session moves back into workspace and auto-unarchives.
+        restored = api('workspaces', {'action': 'add', 'path': str(second_cwd), 'name': 'Second Restored'}, 'POST')
+        assert restored['restoredCount'] == 1
+        catalog = api('catalog')
+        restored_ws = next(w for w in catalog['workspaces'] if w['cwd'] == str(second_cwd))
+        assert [s['id'] for s in restored_ws['sessions']] == [second_id]
+        assert not any(s['id'] == second_id for s in catalog['archived'])
+        assert api('state')['archived'] is False and api('state')['ungrouped'] is False
+
+        # Manual archive/unarchive + inactive rename.
+        api('sessions', {'action': 'archive', 'id': native_id}, 'POST')
+        assert any(s['id'] == native_id and s['archiveReason'] == 'manual' for s in api('catalog')['archived'])
+        api('sessions', {'action': 'unarchive', 'id': native_id}, 'POST')
+        assert not any(s['id'] == native_id for s in api('catalog')['archived'])
+        api('sessions', {'action': 'rename', 'id': native_id, 'title': 'Renamed Native Chat'}, 'POST')
+        assert api('history?' + urllib.parse.urlencode({'id': native_id}))['title'] == 'Renamed Native Chat'
+
+        # Switch back to native_id, test TUI addon sync and archive switch.
+        api('switch', {'id': native_id}, 'POST')
+        wait_for(lambda: api('state')['id'] == native_id, 'Pi did not switch back to native_id')
         os.write(master, b'/deeppi-addons enable compact\r')
         wait_for(lambda: api('state')['addons']['compact'], 'TUI add-on did not reach Web')
         api('switch', {'id': archive['id']}, 'POST')
@@ -223,7 +291,102 @@ def _run_session(extension, browser, home, upstream):
         assert api('state')['cwd'] == str(archive_cwd)
         api('switch', {'id': native_id}, 'POST')
         assert api('state')['id'] == native_id
-        print('Pi: authenticated Web, native gateway probe/chat, read-only preview, two native switches, TUI add-on sync.', flush=True)
+
+        # Built-in Web plugin management + adaptive third-party /command end-to-end test.
+        extra_plugin = home / 'extra-plugin'
+        (extra_plugin / 'extensions').mkdir(parents=True)
+        (extra_plugin / 'package.json').write_text(json.dumps({
+            'name': 'extra-plugin',
+            'pi': {'extensions': ['./extensions']},
+        }))
+        hello_ext = extra_plugin / 'extensions' / 'hello.ts'
+        hello_ext.write_text(
+            "export default function (pi) {\n"
+            "  pi.registerCommand('hello', {\n"
+            "    description: 'Say hello from extra plugin',\n"
+            "    async handler(args) {\n"
+            "      pi.sendMessage({ customType: 'extra-hello', content: `HELLO_PLUGIN_OK:${args.trim()}`, display: true }, { triggerTurn: false });\n"
+            "    },\n"
+            "  });\n"
+            "}\n"
+        )
+        initial_plugins = api('plugins')
+        assert initial_plugins['canReload'] is True
+        assert not any(c['name'] == 'hello' for c in api('state')['commands'])
+        # Unconfirmed install is rejected with 403.
+        api('plugins', {'action': 'install', 'source': str(extra_plugin), 'scope': 'user'}, 'POST', status=403)
+        # Confirmed install persists to settings.json, hot-reloads Pi, and automatically rebinds Web control.
+        installed = api('plugins', {'action': 'install', 'source': str(extra_plugin), 'scope': 'user', 'confirmed': True}, 'POST')
+        assert installed['ok'] is True and installed['reloaded'] is True and installed['reloadRequired'] is False
+        after_install = api('plugins')
+        assert after_install['canReload'] is True, 'Web lost reload capability after plugin reload'
+        pkg_entry = next(p for p in after_install['packages'] if Path(p.get('installedPath', '')).resolve() == extra_plugin.resolve())
+        assert any(c['name'] == 'hello' for c in pkg_entry['commands']), pkg_entry
+        hello_cmd = next(c for c in api('state')['commands'] if c['name'] == 'hello')
+        assert hello_cmd['kind'] == 'extension' and hello_cmd.get('plugin') == 'extra-plugin', hello_cmd
+
+        # Execute the third-party /hello command adaptively from Web and verify transcript updates.
+        ran_ext = api('prompt', {'text': '/hello deeppi'}, 'POST', status=202)
+        assert ran_ext.get('extensionCommand') == 'hello'
+        wait_for(lambda: any('HELLO_PLUGIN_OK:deeppi' in m['text'] for m in api('state')['messages']),
+                 'Third-party extension /hello output did not reach Web transcript')
+
+        # Disable the extension via Pi-native toggle, hot-reload, and confirm /hello disappears.
+        ext_entry = next(e for e in after_install['extensions'] if Path(e['path']).resolve() == hello_ext.resolve())
+        toggled_off = api('plugins', {
+            'action': 'toggle', 'path': ext_entry['path'], 'scope': 'user',
+            'origin': 'package', 'source': pkg_entry['source'], 'enabled': False,
+        }, 'POST')
+        assert toggled_off['reloaded'] is True
+        assert api('plugins')['canReload'] is True
+        assert not any(c['name'] == 'hello' for c in api('state')['commands'])
+
+        # Re-enable the extension and confirm /hello returns.
+        toggled_on = api('plugins', {
+            'action': 'toggle', 'path': ext_entry['path'], 'scope': 'user',
+            'origin': 'package', 'source': pkg_entry['source'], 'enabled': True,
+        }, 'POST')
+        assert toggled_on['reloaded'] is True
+        assert any(c['name'] == 'hello' and c['kind'] == 'extension' for c in api('state')['commands'])
+
+        # Uninstall local package -> removed from settings and runtime, local files untouched on disk.
+        uninstalled = api('plugins', {'action': 'remove', 'source': pkg_entry['source'], 'scope': 'user'}, 'POST')
+        assert uninstalled['reloaded'] is True
+        assert api('plugins')['packages'] == []
+        assert not any(c['name'] == 'hello' for c in api('state')['commands'])
+        assert hello_ext.exists(), 'Local plugin files must not be deleted on uninstall'
+
+        # Terminal /pi model configuration wired directly into Pi's native models.json + bidirectional Web sync.
+        models_file = home / 'agent' / 'models.json'
+        os.write(master, f'/pi model add terminal-gw custom-flash {upstream_url}/model/v1 {MODEL_KEY} openai-completions\r'.encode())
+        wait_for(lambda: api('state')['model'] and api('state')['model']['provider'] == 'terminal-gw'
+                 and api('state')['model']['id'] == 'custom-flash',
+                 'Terminal /pi model add did not wire into Pi native models.json and switch model')
+        assert models_file.exists() and (models_file.stat().st_mode & 0o777) == 0o600
+        assert 'terminal-gw' in json.loads(models_file.read_text())['providers']
+        state_after_term_model = api('state')
+        assert MODEL_KEY not in json.dumps(state_after_term_model), 'Model API key leaked in Web state'
+        assert any(m['provider'] == 'terminal-gw' and m['id'] == 'custom-flash' and m['hasKey'] is True
+                   for m in state_after_term_model['webModels']['models'])
+        assert api('probe', {}, 'POST')['model'] == 'custom-flash'
+
+        # Switch back, remove terminal-configured model via Web, then add via Web and remove via terminal.
+        api('settings', {'model': {'provider': 'deeppi-env-deepseek', 'id': 'deepseek-flash'}}, 'PATCH')
+        api('models', {'action': 'remove', 'provider': 'terminal-gw', 'modelId': 'custom-flash'}, 'POST')
+        assert 'terminal-gw' not in json.loads(models_file.read_text())['providers']
+        api('models', {
+            'action': 'save', 'editing': False, 'provider': 'web-gw', 'modelId': 'web-flash',
+            'protocol': 'openai-completions', 'baseUrl': upstream_url + '/model/v1', 'apiKey': MODEL_KEY,
+            'name': 'Web Flash', 'contextWindow': 65536, 'maxOutputTokens': 8192, 'reasoning': False, 'use': True,
+        }, 'POST')
+        assert api('state')['model']['provider'] == 'web-gw' and api('probe', {}, 'POST')['model'] == 'web-flash'
+        assert 'web-gw' in json.loads(models_file.read_text())['providers']
+        api('settings', {'model': {'provider': 'deeppi-env-deepseek', 'id': 'deepseek-flash'}}, 'PATCH')
+        os.write(master, b'/pi model remove web-gw/web-flash\r')
+        wait_for(lambda: not any(m['provider'] == 'web-gw' for m in api('state')['webModels']['models']),
+                 'Terminal /pi model remove did not sync to models.json and Web')
+        assert 'web-gw' not in json.loads(models_file.read_text())['providers']
+        print('Pi: /pi web auto-workspace, unsaved empty chat, lazy cross-workspace chat, remove->auto-archive & re-add->restore, manual archive/rename, native switches, TUI sync, built-in plugin manager, adaptive /commands, terminal & Web native models.json.', flush=True)
 
         ws_env = dict(env, PI_ORIGIN=origin, PI_BEARER=access, BOT=BOT, USER=USER, WS_TOKEN=WS_TOKEN)
         subprocess.run(['node', '--input-type=module', '-e', REVERSE_WS], cwd=ROOT, env=ws_env, check=True, timeout=25)
@@ -241,15 +404,18 @@ def _run_session(extension, browser, home, upstream):
         wait_for(lambda: upstream.onebot_messages, 'Signed OneBot HTTP event did not receive a reply')
         assert upstream.onebot_messages == [{'user_id': USER, 'message': [{'type': 'text', 'data': {'text': '本地测试模型回复'}}]}]
         assert not any('OneBot' in m['text'] for m in api('state')['messages'])
-        assert len(upstream.model_requests) >= 4
+        assert len(upstream.model_requests) >= 5
         api('qq', {'listen': False}, 'PATCH')
         print('OneBot: reverse WebSocket and signed reverse HTTP each reached the real Pi model route and replied to the fixture; native history remained isolated.', flush=True)
     except Exception:
-        redacted = re.sub(rb'(#access=)[A-Za-z0-9_-]+', rb'\1[redacted]', output)
+        with output_lock:
+            raw = bytes(output)
+        redacted = re.sub(rb'(#access=)[A-Za-z0-9_-]+', rb'\1[redacted]', raw)
         redacted = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', redacted)
         print(redacted.decode(errors='replace')[-3000:], flush=True)
         raise
     finally:
+        stop_drain.set()
         if proc.poll() is None:
             proc.terminate()
             try:
@@ -257,6 +423,7 @@ def _run_session(extension, browser, home, upstream):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+        drain_thread.join(2)
         os.close(master)
 
 

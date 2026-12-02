@@ -136,15 +136,24 @@ function canvasSize(canvas: HistoryCanvasLike) {
   };
 }
 
+function backingSize(canvas: HistoryCanvasLike) {
+  return {
+    width: canvas.width > 0 ? canvas.width : canvas.clientWidth || 1,
+    height: canvas.height > 0 ? canvas.height : canvas.clientHeight || 1,
+  };
+}
+
 function renderCanvas2d(context: Canvas2dLike, canvas: HistoryCanvasLike, points: readonly HistoryPoint[]) {
-  const { width, height } = canvasSize(canvas);
+  const { width, height } = backingSize(canvas);
   context.setTransform(1, 0, 0, 1, 0, 0);
   context.clearRect(0, 0, width, height);
-  const gap = Math.max(1, Math.min(3, width / Math.max(24, points.length * 5)));
-  const barWidth = Math.max(2, (width - gap * Math.max(0, points.length - 1)) / Math.max(1, points.length));
+  if (!points.length) return;
+  const slot = width / points.length;
+  const gap = points.length > 1 ? Math.min(3, Math.max(0, slot * 0.25)) : 0;
+  const barWidth = Math.max(1, slot - gap);
   const baseline = height - 2;
   for (const point of points) {
-    const x = point.index * (barWidth + gap);
+    const x = point.index * slot + gap / 2;
     const barHeight = Math.max(3, (height - 5) * (0.15 + point.density * 0.85));
     context.fillStyle = point.hasError ? '#c35e63' : point.active ? '#4a83c7' : '#8c9aaa';
     context.fillRect(x, baseline - barHeight, barWidth, barHeight);

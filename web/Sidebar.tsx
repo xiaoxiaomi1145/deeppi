@@ -1,7 +1,7 @@
 import clsx from 'clsx';
 import { useEffect, useRef, useState } from 'react';
 import type { SessionSummary, Workspace } from './types';
-import { FolderIcon, pathName } from './WorkspaceDrawer';
+import { FolderIcon } from './WorkspaceDrawer';
 import { IconButton } from './upstream/IconButton';
 import { IconCloseOutline16, IconEditOutline16, IconEllipsisOutline16, IconPanelLeftOutline16, IconSettingsOutline16, IconTrashOutline16, NewChatIcon } from './upstream/icons';
 import sider from './upstream/Sider.module.css';

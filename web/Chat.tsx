@@ -32,6 +32,8 @@ interface ComposerProps {
   onSend: () => void;
   onStop: () => void;
   onSettings: () => void;
+  onContinue?: () => void;
+  canContinue?: boolean;
   allowSend: boolean;
   canStop: boolean;
   busy: boolean;
@@ -40,7 +42,7 @@ interface ComposerProps {
 }
 
 export function Composer(props: ComposerProps) {
-  const { text, onText, onSend, onStop, onSettings, allowSend, canStop, busy, stopping, empty } = props;
+  const { text, onText, onSend, onStop, onSettings, onContinue, canContinue = false, allowSend, canStop, busy, stopping, empty } = props;
   const composing = useRef(false);
   function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -81,6 +83,7 @@ export function Composer(props: ComposerProps) {
           <button type="button" onClick={onSettings} className={input.toggle}>
             <span className="icon" aria-hidden="true"><IconSettingsOutline16 /></span>设置
           </button>
+          {canContinue && onContinue && <button type="button" onClick={onContinue} className={input.toggle} disabled={busy}>继续回复</button>}
         </div>
         <div className={input.right}>
           {busy ? (

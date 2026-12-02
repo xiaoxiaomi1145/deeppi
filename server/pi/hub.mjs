@@ -1,13 +1,15 @@
+import { randomBytes } from 'node:crypto';
 import { access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { body, createLoopbackServer, json, newAccessToken, openEvents } from '../http.mjs';
 import { AppError } from '../settings.mjs';
 
-const routes = { settings: 'PATCH', prompt: 'POST', stop: 'POST', compact: 'POST', probe: 'POST', addons: 'POST', resources: 'POST', switch: 'POST',
-  models: 'POST', qq: 'PATCH', qqprobe: 'POST', qqreset: 'POST' };
+const routes = { settings: 'PATCH', prompt: 'POST', stop: 'POST', compact: 'POST', probe: 'POST', addons: 'POST', resources: 'POST', plugins: 'POST', switch: 'POST',
+  models: 'POST', workspaces: 'POST', sessions: 'POST', qq: 'PATCH', qqprobe: 'POST', qqreset: 'POST' };
 
 export function createPiWebHub({ distDir }) {
   let binding, live, starting;
+  let pendingRebind;
   const streams = new Map();
   const clients = new Set();
   let serializedSnapshot, serializedSnapshotObject;
@@ -35,11 +37,53 @@ export function createPiWebHub({ distDir }) {
     try { broadcastPayload('state', statePayload(host)); }
     catch { /* Pi may invalidate a previously bound runtime during switch/reload. */ }
   }
+  function notifyCatalog() {
+    broadcast('catalog', {});
+  }
+  function notifyPlugins() {
+    broadcast('plugins', {});
+  }
   function bind(host) {
     binding = host;
     publishState(host);
+    notifyCatalog();
+    notifyPlugins();
   }
   function bindCommands(ctx) { binding?.bindCommands(ctx); }
+  function currentId() { return binding?.id?.(); }
+  function currentMessageCount() { return binding?.snapshot?.().messages?.length ?? 0; }
+  function syncModel(model, thinking) {
+    return binding?.syncModel?.(model, thinking);
+  }
+  function promptBound(input, signal) {
+    return requireBinding().action('prompt', input, signal);
+  }
+  async function rebindAfterReload() {
+    if (!binding?.triggerRebind) return false;
+    const nonce = randomBytes(16).toString('base64url');
+    return new Promise(resolve => {
+      const done = value => {
+        if (pendingRebind?.nonce === nonce) {
+          clearTimeout(pendingRebind.timer);
+          pendingRebind = undefined;
+        }
+        resolve(value);
+      };
+      const timer = setTimeout(() => done(false), 500);
+      timer.unref();
+      pendingRebind = { nonce, done, timer };
+      try { binding.triggerRebind(nonce); }
+      catch { done(false); }
+    });
+  }
+  function refreshBound() { binding?.refresh?.(); }
+  function completeRebind(nonce, commandCtx) {
+    if (!pendingRebind || typeof nonce !== 'string' || nonce !== pendingRebind.nonce) return false;
+    if (commandCtx) binding?.bindCommands?.(commandCtx);
+    const { done } = pendingRebind;
+    done(true);
+    return true;
+  }
   function detach(host, reason) {
     if (!isBound(host)) return;
     binding = undefined;
@@ -53,12 +97,14 @@ export function createPiWebHub({ distDir }) {
   async function api(req, res, { pathname, searchParams }) {
     const name = /^\/api\/pi\/([a-z]+)$/u.exec(pathname)?.[1];
     if (!name) throw new AppError(404, '接口不存在。');
-    const readOnly = ['state', 'events', 'catalog', 'history'].includes(name) || (name === 'qq' && req.method === 'GET');
+    const readOnly = ['state', 'events', 'catalog', 'history', 'directories'].includes(name)
+      || ((name === 'qq' || name === 'plugins') && req.method === 'GET');
     if (!readOnly && !Object.hasOwn(routes, name)) throw new AppError(404, '接口不存在。');
     if (req.method !== (readOnly ? 'GET' : routes[name])) throw new AppError(405, '不支持此请求方法。');
     const host = requireBinding();
     if (name === 'state') return json(res, 200, host.snapshot());
     if (name === 'qq' && readOnly) return json(res, 200, host.qqSnapshot());
+    if (name === 'directories') return json(res, 200, host.directories(searchParams.get('path') ?? undefined));
     if (name === 'events') {
       const snapshot = statePayload(host);
       const send = openEvents(res, clients);
@@ -74,6 +120,7 @@ export function createPiWebHub({ distDir }) {
       let value;
       if (name === 'catalog') value = await host.catalog(abort.signal);
       else if (name === 'history') value = await host.history(searchParams.get('id'), abort.signal);
+      else if (name === 'plugins' && readOnly) value = await host.plugins(abort.signal);
       else {
         const input = await body(req);
         abort.signal.throwIfAborted();
@@ -93,7 +140,7 @@ export function createPiWebHub({ distDir }) {
       requireBinding();
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new AppError(400, 'DEEPPI_PI_PORT 必须是 0 到 65535 的整数。');
       try { await access(join(distDir, 'index.html')); }
-      catch { throw new AppError(503, 'Pi 网页尚未构建。源码安装请先在 Deeppi 目录运行 npm ci 和 npm run build。'); }
+      catch { throw new AppError(503, 'Pi 网页尚未构建。源码安装请先在 Deeppi 目录运行 pnpm install --frozen-lockfile 和 pnpm build。'); }
       const accessToken = newAccessToken();
       const server = createLoopbackServer({ distDir, accessToken, api });
       await new Promise((resolve, reject) => {
@@ -121,7 +168,11 @@ export function createPiWebHub({ distDir }) {
       server.closeIdleConnections();
     });
   }
-  return { start, close, bind, detach, bindCommands, isBound, publish, publishState };
+  return {
+    start, close, bind, detach, bindCommands, isBound, publish, publishState,
+    notifyCatalog, notifyPlugins, syncModel, promptBound, rebindAfterReload, completeRebind, refreshBound,
+    currentId, currentMessageCount, isRunning: () => Boolean(live || starting),
+  };
 }
 
 const hubKey = Symbol.for('deeppi.native-web.v1');

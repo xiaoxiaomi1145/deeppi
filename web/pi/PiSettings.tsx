@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { errorText } from '../api';
 import { Overlay, Panel } from '../Overlay';
 import type { Theme } from '../theme';
-import { modelKey, settingsDraft, settingsPatch, thinkingFor, type AddonId, type PiModelOption, type PiState } from './model';
+import { modelKey, reconcileSettingsDraft, settingsDraft, settingsPatch, thinkingFor, type AddonId, type PiModelOption, type PiState } from './model';
 import { piApi } from './transport';
 import { Resources } from './Resources';
 import { ThinkingSlider } from './ThinkingSlider';
@@ -53,8 +53,10 @@ export function PiSettings({ state, section: first, writable, connected, theme, 
   state: PiState; section: SettingsSection; writable: boolean; connected: boolean; theme: Theme; setTheme: (theme: Theme) => void; onClose: () => void;
 }) {
   const [section, selectSection] = useState(first);
-  const [initial, setInitial] = useState(() => settingsDraft(state));
-  const [draft, setDraft] = useState(initial);
+  const [{ initial, draft }, setForm] = useState(() => {
+    const seed = settingsDraft(state);
+    return { initial: seed, draft: seed };
+  });
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
@@ -62,6 +64,13 @@ export function PiSettings({ state, section: first, writable, connected, theme, 
   const [probeResult, setProbeResult] = useState<{ ok: boolean; text: string } | null>(null);
   const probe = useRef<AbortController>();
   useEffect(() => () => probe.current?.abort(), []);
+  useEffect(() => {
+    const latest = settingsDraft(state);
+    setForm((current) => {
+      const next = reconcileSettingsDraft(current.initial, current.draft, latest);
+      return next.initial === current.initial && next.draft === current.draft ? current : next;
+    });
+  }, [state]);
   const nextPatch = settingsPatch(initial, draft);
   const changed = Object.keys(nextPatch).length > 0;
   const currentKey = modelKey(state.model);
@@ -86,14 +95,13 @@ export function PiSettings({ state, section: first, writable, connected, theme, 
     try {
       await piApi.settings(nextPatch);
       const normalized = { ...draft, title: nextPatch.title ?? draft.title };
-      setInitial(normalized);
-      setDraft(normalized);
+      setForm({ initial: normalized, draft: normalized });
       setSaved(true);
     } catch (cause) { setError(errorText(cause)); }
     finally { setSaving(false); }
   }
   function mutate(update: Partial<typeof draft>) {
-    setDraft((previous) => ({ ...previous, ...update }));
+    setForm((previous) => ({ ...previous, draft: { ...previous.draft, ...update } }));
     setError('');
     setSaved(false);
   }
@@ -149,7 +157,7 @@ export function PiSettings({ state, section: first, writable, connected, theme, 
           {section === 'conversation' && <>
             <legend>会话信息</legend>
             <label className={styles.field}>标题<input value={draft.title} maxLength={160} onChange={(event) => mutate({ title: event.target.value })} /></label>
-            <div className={styles.readOnly}><span>工作区</span><code>{state.cwd}</code><p className={styles.note}>会话目录由 Pi 管理。要在其他目录开始，请在终端打开相应工作区并运行 <code>/deeppi</code>。</p></div>
+            <div className={styles.readOnly}><span>工作区</span><code>{state.cwd}</code><p className={styles.note}>可在侧栏或「全局管理」添加本地工作区并在其下新建对话，也可在终端运行 <code>/pi web</code> 自动添加当前目录。</p></div>
             <label className={styles.field}>系统提示词<textarea rows={9} spellCheck={false} value={draft.systemPrompt} onChange={(event) => mutate({ systemPrompt: event.target.value })} /></label>
           </>}
           {section === 'tools' && <>

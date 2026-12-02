@@ -210,7 +210,9 @@ export async function testConnection(settings, override, signal) {
         }
       },
     });
-    const message = await Promise.race([stream.result(), interrupted]);
+    const result = stream.result();
+    void result.catch(() => {});
+    const message = await Promise.race([result, interrupted]);
     probeSignal.throwIfAborted();
     // A reasoning-only model can spend this intentionally small cap before
     // emitting text. A valid terminal response with generated tokens still

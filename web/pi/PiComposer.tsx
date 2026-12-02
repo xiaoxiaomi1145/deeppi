@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import { IconButton } from '../upstream/IconButton';
 import { IconSendOutline16, IconStopFill16 } from '../upstream/icons';
@@ -20,9 +20,10 @@ interface Props {
   onStop: () => void;
   pending: boolean;
   disabledReason?: string;
+  focusNonce?: number;
 }
 
-export function PiComposer({ text, setText, skills, commands, status, canSend, canStop, onSend, onStop, pending, disabledReason }: Props) {
+export function PiComposer({ text, setText, skills, commands, status, canSend, canStop, onSend, onStop, pending, disabledReason, focusNonce }: Props) {
   const editor = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   const menuId = useId();
@@ -36,6 +37,20 @@ export function PiComposer({ text, setText, skills, commands, status, canSend, c
   const active = Math.min(selection, suggestions.length - 1);
   const control = composerControl(status, !!text.trim(), isSlashInput(text));
   const optionId = (index: number) => `${menuId}-${index}`;
+
+  useEffect(() => {
+    if (!focusNonce) return;
+    const frame = requestAnimationFrame(() => {
+      const el = editor.current;
+      if (!el) return;
+      el.focus();
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+      setCaret(end);
+      setDismissed(true);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusNonce]);
 
   function place(next: { text: string; caret: number }) {
     setText(next.text);
@@ -102,7 +117,11 @@ export function PiComposer({ text, setText, skills, commands, status, canSend, c
       {suggestions.map((option, index) => <li id={optionId(index)} key={option.value} role="option" aria-selected={index === active}
         onPointerDown={event => { if (event.pointerType === 'mouse') event.preventDefault(); }}
         onClick={() => choose(option)}>
-        <span><strong>{option.value}</strong>{option.hint && <small>{option.hint}</small>}{option.terminal && <small>仅终端</small>}</span>
+        <span className={styles.suggestionHead}>
+          <strong>{option.value}</strong>
+          {option.hint && <small>{option.hint}</small>}
+          {option.badge && <span className={styles.pill} data-tone={option.kind === 'extension' ? 'accent' : undefined}>{option.badge}</span>}
+        </span>
         {option.description && <span>{option.description}</span>}
       </li>)}
     </ul>}

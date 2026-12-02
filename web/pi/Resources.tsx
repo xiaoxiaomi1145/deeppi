@@ -125,6 +125,16 @@ export function Resources({ state, writable }: { state: PiState; writable: boole
     } catch (cause) { setError(errorText(cause)); }
     finally { setPending(false); }
   }
+  async function reloadPi() {
+    if (pending || !writable) return;
+    setPending(true);
+    setError('');
+    try {
+      await piApi.managePlugins({ action: 'reload' });
+      setResult(null);
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setPending(false); }
+  }
   return <div className={styles.settingsStack}>
     <section className={styles.settingsSection} aria-label="MCP 服务">
       <div className={styles.sectionHeading}><h3>MCP 服务</h3><button type="button" className={styles.secondary} disabled={!writable || !state.canImport || pending || !!form} onClick={() => { setRemove(''); setForm('mcp'); }}>登记服务</button></div>
@@ -145,6 +155,13 @@ export function Resources({ state, writable }: { state: PiState; writable: boole
       {form === 'skill' && <RegistrationForm kind="skill" disabled={!writable} pending={pending} onSubmit={apply} onCancel={() => setForm(null)} />}
     </section>
     {error && <p className={styles.error} role="alert">{error}</p>}
-    {result && <p className={styles.notice} role="status">{result.action === 'import-skill' ? '技能已安装。' : result.action === 'remove-mcp' ? 'MCP 服务已移除。' : 'MCP 服务已登记。'}{result.reloadRequired && <>请在 Pi 终端运行 <code>/reload</code> 加载变更，再通过 <code>/deeppi</code> 打开网页。</>}</p>}
+    {result && <div className={styles.confirmBox} role="status">
+      <p>{result.action === 'import-skill' ? '技能已安装。' : result.action === 'remove-mcp' ? 'MCP 服务已移除。' : 'MCP 服务已登记。'}{result.reloadRequired && <>点击下方按钮或在 Pi 终端运行 <code>/reload</code> 即可加载新技能。</>}</p>
+      {result.reloadRequired && <div className={styles.inlineActions}>
+        <button type="button" className={styles.primary} disabled={!writable || pending} onClick={() => void reloadPi()}>
+          {pending ? '正在重载…' : '立即重载生效'}
+        </button>
+      </div>}
+    </div>}
   </div>;
 }

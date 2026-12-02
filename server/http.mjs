@@ -14,21 +14,26 @@ const staticTypes = {
 const contentPolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 
 export function json(res, status, value) {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    ...(status === 413 ? { connection: 'close' } : {}),
+  });
   res.end(JSON.stringify(value));
 }
 
 export async function body(req) {
   if (!/^application\/json(?:\s*;|$)/iu.test(req.headers['content-type'] ?? '')) throw new AppError(415, '请求需要使用 application/json。');
+  if ((Number(req.headers['content-length']) || 0) > bodyLimit) throw new AppError(413, '请求内容太大。');
   let size = 0;
   const chunks = [];
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size <= bodyLimit) chunks.push(chunk);
+    if (size > bodyLimit) throw new AppError(413, '请求内容太大。');
+    chunks.push(chunk);
   }
-  if (size > bodyLimit) throw new AppError(413, '请求内容太大。');
   let value;
-  try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  try { value = JSON.parse(Buffer.concat(chunks, size).toString('utf8')); }
   catch { throw new AppError(400, '请求不是有效的 JSON。'); }
   if (!plainObject(value)) throw new AppError(400, '请求需要是一个 JSON 对象。');
   return value;
@@ -62,7 +67,7 @@ async function staticFile(req, res, path, distDir, indexFile) {
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   if (!info?.isFile()) {
-    if (relative === 'index.html') throw new AppError(503, '页面还未构建，请在 Deeppi 项目中运行 npm run build。');
+    if (isIndex) throw new AppError(503, '页面还未构建，请在 Deeppi 项目中运行 pnpm build。');
     throw new AppError(404, '文件不存在。');
   }
   res.writeHead(200, { 'content-type': staticTypes[extname(target)] ?? 'text/plain; charset=utf-8', 'content-length': info.size, 'cache-control': 'no-cache' });

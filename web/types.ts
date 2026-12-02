@@ -24,7 +24,7 @@ export interface Settings {
 
 export type ModelConnection = 'demo' | 'configured' | 'missing';
 
-export interface ModelInfo {
+interface ModelInfo {
   id: string;
   name: string;
   contextWindow: number;
@@ -85,7 +85,7 @@ export interface Delta {
   thinking?: string;
 }
 
-export interface ToolInfo {
+interface ToolInfo {
   name: string;
   description: string;
   parameters: { name: string; description?: string; required?: boolean }[];
@@ -109,13 +109,13 @@ export interface Usage {
   output: number;
 }
 
-export interface Cache extends Usage {
+interface Cache extends Usage {
   requests: number;
   last?: Usage;
   compactionInput: number;
 }
 
-export interface Compaction {
+interface Compaction {
   id: string;
   at: number;
   beforeTokens: number;
